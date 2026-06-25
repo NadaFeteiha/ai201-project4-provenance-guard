@@ -6,16 +6,28 @@ limiting (M5) are layered in next.
 """
 import uuid
 from flask import Flask, request, jsonify
+from flask_limiter import Limiter
+from flask_limiter.util import get_remote_address
 
 import audit
 from signals import llm_signal, stylo_signal
 from scoring import score
+from labels import make_label
 
 app = Flask(__name__)
 audit.init_db()
 
+# Rate limiting — see README for chosen limits and reasoning.
+limiter = Limiter(
+    get_remote_address,
+    app=app,
+    default_limits=[],
+    storage_uri="memory://",
+)
+
 
 @app.route("/submit", methods=["POST"])
+@limiter.limit("10 per minute;100 per day")
 def submit():
     body = request.get_json(silent=True) or {}
     text = (body.get("text") or "").strip()
@@ -39,7 +51,8 @@ def submit():
     # --- combine into calibrated confidence + attribution ---
     result = score(llm_score, stylo_score)
 
-    label = "Classification complete (label text added in Milestone 5)."  # M5
+    # --- transparency label ---
+    label = make_label(result["attribution"], result["confidence"])
 
     audit.log_classification({
         "content_id": content_id,
@@ -62,7 +75,32 @@ def submit():
             "stylometry": {"ai_probability": stylo_score, "metrics": stylo["metrics"]},
             "agreement": result["agreement"],
         },
-        "label": label,
+        "label": label["text"],
+        "label_variant": label["variant"],
+    }), 200
+
+
+@app.route("/appeal", methods=["POST"])
+def appeal():
+    body = request.get_json(silent=True) or {}
+    content_id = body.get("content_id")
+    reasoning = (body.get("creator_reasoning") or "").strip()
+
+    if not content_id:
+        return jsonify({"error": "Missing required field: content_id"}), 400
+    if not reasoning:
+        return jsonify({"error": "Missing required field: creator_reasoning"}), 400
+
+    original = audit.log_appeal(content_id, reasoning)
+    if original is None:
+        return jsonify({"error": f"No classification found for content_id {content_id}"}), 404
+
+    return jsonify({
+        "content_id": content_id,
+        "status": "under_review",
+        "message": "Your appeal has been received and the content is now under review.",
+        "original_attribution": original["attribution"],
+        "original_confidence": original["confidence"],
     }), 200
 
 
