@@ -63,9 +63,9 @@ not know"* — never a coin-flip dressed up as an answer. We communicate uncerta
 
 2. **Reported confidence** = certainty in the *chosen label*, dampened by signal disagreement:
    ```
-   raw_certainty = combined                if likely_ai
-                 = 1 - combined            if likely_human
-                 = 1 - 2*abs(combined-0.5) if uncertain   # peaks low, ~0.5 at the boundary
+   raw_certainty = combined              if likely_ai
+                 = 1 - combined          if likely_human
+                 = 2*abs(combined-0.5)   if uncertain   # ~0 in the dead center, rises toward edges; stays low
    confidence    = round(0.5 + (raw_certainty - 0.5) * agreement, 2)   # disagreement pulls toward 0.5
    ```
    So when the two signals disagree, confidence is dragged toward 0.5 even if `combined` looks

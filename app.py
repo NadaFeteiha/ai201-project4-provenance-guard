@@ -8,7 +8,8 @@ import uuid
 from flask import Flask, request, jsonify
 
 import audit
-from signals import llm_signal
+from signals import llm_signal, stylo_signal
+from scoring import score
 
 app = Flask(__name__)
 audit.init_db()
@@ -27,31 +28,40 @@ def submit():
 
     content_id = str(uuid.uuid4())
 
-    # --- Signal 1: LLM ---
+    # --- Signal 1: LLM (semantic) ---
     llm = llm_signal(text)
     llm_score = llm["ai_probability"]
 
-    # --- Placeholders until M4/M5 ---
-    confidence = round(llm_score, 2)          # provisional; real scoring in M4
-    attribution = "pending"                   # real bucketing in M4
-    label = "Classification in progress (scoring added in Milestone 4)."
+    # --- Signal 2: stylometry (structural) ---
+    stylo = stylo_signal(text)
+    stylo_score = stylo["ai_probability"]
+
+    # --- combine into calibrated confidence + attribution ---
+    result = score(llm_score, stylo_score)
+
+    label = "Classification complete (label text added in Milestone 5)."  # M5
 
     audit.log_classification({
         "content_id": content_id,
         "creator_id": creator_id,
         "text": text,
-        "attribution": attribution,
-        "confidence": confidence,
+        "attribution": result["attribution"],
+        "confidence": result["confidence"],
         "llm_score": llm_score,
-        "stylo_score": None,
-        "signals_used": ["llm"],
+        "stylo_score": stylo_score,
+        "signals_used": ["llm", "stylometry"],
     })
 
     return jsonify({
         "content_id": content_id,
-        "attribution": attribution,
-        "confidence": confidence,
-        "signals": {"llm": llm_score, "llm_reasoning": llm["reasoning"]},
+        "attribution": result["attribution"],
+        "confidence": result["confidence"],
+        "combined_score": result["combined"],
+        "signals": {
+            "llm": {"ai_probability": llm_score, "reasoning": llm["reasoning"], "available": llm["available"]},
+            "stylometry": {"ai_probability": stylo_score, "metrics": stylo["metrics"]},
+            "agreement": result["agreement"],
+        },
         "label": label,
     }), 200
 

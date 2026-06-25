@@ -70,3 +70,85 @@ def _extract_json(s: str) -> dict:
         except json.JSONDecodeError:
             pass
     return {}
+
+
+# ---------------------------------------------------------------------------
+# Signal 2 — stylometric heuristics (pure Python, structural)
+# ---------------------------------------------------------------------------
+
+_SENTENCE_SPLIT = re.compile(r"[.!?]+")
+_WORD = re.compile(r"[A-Za-z']+")
+# "expressive" punctuation humans reach for irregularly
+_EXPRESSIVE_PUNCT = set("!?;:—–-…()\"")
+
+
+def stylo_signal(text: str) -> dict:
+    """Return P(AI) in [0,1] from three structural sub-metrics plus the raw
+    metrics for transparency. AI text is *uniform*: low sentence-length variance,
+    low vocabulary diversity, even punctuation. Each sub-metric is normalized so
+    that *more uniform => higher AI score*.
+    """
+    words = _WORD.findall(text.lower())
+    n_words = len(words)
+    sentences = [s.strip() for s in _SENTENCE_SPLIT.split(text) if s.strip()]
+
+    # --- 1. Sentence-length variance / burstiness (coefficient of variation) ---
+    lengths = [len(_WORD.findall(s)) for s in sentences] or [n_words]
+    mean_len = sum(lengths) / len(lengths) if lengths else 0
+    if mean_len > 0 and len(lengths) > 1:
+        variance = sum((l - mean_len) ** 2 for l in lengths) / len(lengths)
+        cv = (variance ** 0.5) / mean_len            # coefficient of variation
+    else:
+        cv = 0.0
+    # human CV is high (~0.5+); AI low (~0.2). Low CV -> high AI.
+    ai_burstiness = _clamp(1 - cv / 0.6)
+
+    # --- 2. Type-token ratio via moving average (length-robust) ---
+    ttr = _moving_average_ttr(words, window=40)
+    # human TTR diverse (~0.75+); AI repetitive (~0.45). Low TTR -> high AI.
+    ai_ttr = _clamp((0.72 - ttr) / (0.72 - 0.42))
+
+    # --- 3. Punctuation diversity (distinct expressive marks used) ---
+    distinct_punct = len({c for c in text if c in _EXPRESSIVE_PUNCT})
+    # 0 distinct -> very uniform -> high AI; 4+ distinct -> human-like.
+    ai_punct = _clamp(1 - distinct_punct / 4)
+
+    # weighted combine: burstiness is the strongest discriminator
+    stylo_score = 0.50 * ai_burstiness + 0.30 * ai_ttr + 0.20 * ai_punct
+
+    # --- short-text reliability: pull toward neutral 0.5 when too little data ---
+    if n_words < 40:
+        reliability = n_words / 40
+        stylo_score = 0.5 + (stylo_score - 0.5) * reliability
+
+    return {
+        "ai_probability": round(_clamp(stylo_score), 4),
+        "metrics": {
+            "n_words": n_words,
+            "n_sentences": len(sentences),
+            "sentence_len_cv": round(cv, 3),
+            "moving_avg_ttr": round(ttr, 3),
+            "distinct_expressive_punct": distinct_punct,
+            "ai_burstiness": round(ai_burstiness, 3),
+            "ai_ttr": round(ai_ttr, 3),
+            "ai_punct": round(ai_punct, 3),
+        },
+    }
+
+
+def _moving_average_ttr(words, window=40):
+    """Average type-token ratio over sliding windows — reduces the dependence of
+    raw TTR on total length so short and long texts are comparable."""
+    if not words:
+        return 0.0
+    if len(words) <= window:
+        return len(set(words)) / len(words)
+    ratios = []
+    for i in range(0, len(words) - window + 1):
+        chunk = words[i : i + window]
+        ratios.append(len(set(chunk)) / window)
+    return sum(ratios) / len(ratios)
+
+
+def _clamp(x, lo=0.0, hi=1.0):
+    return max(lo, min(hi, x))
